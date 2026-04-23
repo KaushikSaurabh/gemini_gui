@@ -68,6 +68,23 @@ function Sidebar({
   const [editingSessionName, setEditingSessionName] = useState('');
   const [generatingSummary, setGeneratingSummary] = useState({});
   const [searchFilter, setSearchFilter] = useState('');
+  const [userInfo, setUserInfo] = useState(null);
+
+  // Fetch user/plan info
+  useEffect(() => {
+    const fetchUserInfo = async () => {
+      try {
+        const response = await api.getUserInfo();
+        if (response.ok) {
+          const data = await response.json();
+          setUserInfo(data);
+        }
+      } catch (error) {
+        console.error('Error fetching user info:', error);
+      }
+    };
+    fetchUserInfo();
+  }, []);
 
   
   // Starred projects state - persisted in localStorage
@@ -1285,6 +1302,21 @@ function Sidebar({
       
       {/* Settings Section */}
       <div className="md:p-2 md:border-t md:border-border flex-shrink-0">
+        {/* Plan / Credit Info */}
+        {userInfo && (
+          <div className="px-3 py-2 mb-2 bg-primary/5 rounded-lg border border-primary/10">
+            <div className="flex items-center gap-2 mb-1">
+              <Sparkles className="w-3 h-3 text-primary" />
+              <span className="text-[10px] font-bold uppercase tracking-wider text-primary">Current Plan</span>
+            </div>
+            <div className="text-xs font-semibold text-foreground truncate">{userInfo.plan}</div>
+            <div className="text-[10px] text-muted-foreground mt-1 flex items-center justify-between">
+              <span>Budget: {userInfo.creditBudget}</span>
+              <span className="opacity-60">v{userInfo.version}</span>
+            </div>
+          </div>
+        )}
+
         {/* Mobile Settings */}
         <div className="md:hidden p-4 pb-20 border-t border-border/50">
           <button

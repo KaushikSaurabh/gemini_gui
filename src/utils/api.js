@@ -72,6 +72,8 @@ export const api = {
     }),
   getFiles: (projectName) =>
     authenticatedFetch(`/api/projects/${projectName}/files`),
+  getUserInfo: () =>
+    authenticatedFetch('/api/user/info'),
   transcribe: (formData) =>
     authenticatedFetch('/api/transcribe', {
       method: 'POST',

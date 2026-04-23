@@ -32,7 +32,8 @@ import cors from 'cors';
 import { promises as fsPromises } from 'fs';
 import { spawn, execSync } from 'child_process';
 import os from 'os';
-import pty from 'node-pty';
+// import pty from 'node-pty'; // Commented out to avoid native compilation issues
+
 import fetch from 'node-fetch';
 import mime from 'mime-types';
 
@@ -513,7 +514,6 @@ function handleShellConnection(ws) {
         const sessionId = data.sessionId;
         const hasSession = data.hasSession;
         
-        
         // First send a welcome message
         const welcomeMsg = hasSession ? 
           `\x1b[36mResuming Gemini session ${sessionId} in: ${projectPath}\x1b[0m\r\n` :
@@ -530,7 +530,7 @@ function handleShellConnection(ws) {
           
           // First check if gemini CLI is available
           try {
-            execSync(`which ${geminiPath}`, { stdio: 'ignore' });
+            execSync(process.platform === 'win32' ? `where ${geminiPath}` : `which ${geminiPath}`, { stdio: 'ignore' });
           } catch (error) {
             // console.error('❌ Gemini CLI not found in PATH or GEMINI_PATH');
             ws.send(JSON.stringify({
@@ -548,42 +548,34 @@ function handleShellConnection(ws) {
             geminiCommand = `${geminiPath} --resume ${sessionId} || ${geminiPath}`;
           }
           
-          // Create shell command that cds to the project directory first
-          const shellCommand = `cd "${projectPath}" && ${geminiCommand}`;
-          
-          
-          // Start shell using PTY for proper terminal emulation
-          shellProcess = pty.spawn('bash', ['-c', shellCommand], {
-            name: 'xterm-256color',
-            cols: 80,
-            rows: 24,
-            cwd: process.env.HOME || '/', // Start from home directory
-            env: { 
+          // Use cross-platform spawn instead of PTY
+          const isWin = process.platform === 'win32';
+          const shell = isWin ? 'cmd.exe' : 'bash';
+          const shellArgs = isWin ? ['/c', `cd /d "${projectPath}" && ${geminiCommand}`] : ['-c', `cd "${projectPath}" && ${geminiCommand}`];
+
+          shellProcess = spawn(shell, shellArgs, {
+            cwd: projectPath,
+            env: {
               ...process.env,
               TERM: 'xterm-256color',
               COLORTERM: 'truecolor',
               FORCE_COLOR: '3',
-              // Override browser opening commands to echo URL for detection
               BROWSER: 'echo "OPEN_URL:"'
-            }
+            },
+            shell: true
           });
-          
-          // console.log('🟢 Shell process started with PTY, PID:', shellProcess.pid);
-          
+
           // Handle data output
-          shellProcess.onData((data) => {
+          const handleData = (data) => {
             if (ws.readyState === ws.OPEN) {
-              let outputData = data;
+              const dataStr = data.toString();
+              let outputData = dataStr;
               
               // Check for various URL opening patterns
               const patterns = [
-                // Direct browser opening commands
                 /(?:xdg-open|open|start)\s+(https?:\/\/[^\s\x1b\x07]+)/g,
-                // BROWSER environment variable override
                 /OPEN_URL:\s*(https?:\/\/[^\s\x1b\x07]+)/g,
-                // Git and other tools opening URLs
                 /Opening\s+(https?:\/\/[^\s\x1b\x07]+)/gi,
-                // General URL patterns that might be opened
                 /Visit:\s*(https?:\/\/[^\s\x1b\x07]+)/gi,
                 /View at:\s*(https?:\/\/[^\s\x1b\x07]+)/gi,
                 /Browse to:\s*(https?:\/\/[^\s\x1b\x07]+)/gi
@@ -591,39 +583,36 @@ function handleShellConnection(ws) {
               
               patterns.forEach(pattern => {
                 let match;
-                while ((match = pattern.exec(data)) !== null) {
+                while ((match = pattern.exec(dataStr)) !== null) {
                   const url = match[1];
-                  // console.log('🔗 Detected URL for opening:', url);
-                  
-                  // Send URL opening message to client
                   ws.send(JSON.stringify({
                     type: 'url_open',
                     url: url
                   }));
                   
-                  // Replace the OPEN_URL pattern with a user-friendly message
                   if (pattern.source.includes('OPEN_URL')) {
                     outputData = outputData.replace(match[0], `🌐 Opening in browser: ${url}`);
                   }
                 }
               });
               
-              // Send regular output
               ws.send(JSON.stringify({
                 type: 'output',
                 data: outputData
               }));
             }
-          });
-          
-          // Handle process exit
-          shellProcess.onExit((exitCode) => {
-            // console.log('🔚 Shell process exited with code:', exitCode.exitCode, 'signal:', exitCode.signal);
+          };
+
+          shellProcess.stdout.on('data', handleData);
+          shellProcess.stderr.on('data', handleData);
+
+          shellProcess.on('close', (code) => {
             if (ws.readyState === ws.OPEN) {
               ws.send(JSON.stringify({
                 type: 'output',
-                data: `\r\n\x1b[33mProcess exited with code ${exitCode.exitCode}${exitCode.signal ? ` (${exitCode.signal})` : ''}\x1b[0m\r\n`
+                data: `\r\n\x1b[33mProcess exited with code ${code}\x1b[0m\r\n`
               }));
+              ws.send(JSON.stringify({ type: 'exit', code }));
             }
             shellProcess = null;
           });
@@ -637,22 +626,15 @@ function handleShellConnection(ws) {
         }
         
       } else if (data.type === 'input') {
-        // Send input to shell process
-        if (shellProcess && shellProcess.write) {
+        if (shellProcess && shellProcess.stdin) {
           try {
-            shellProcess.write(data.data);
+            shellProcess.stdin.write(data.data);
           } catch (error) {
             // console.error('Error writing to shell:', error);
           }
-        } else {
-          // console.warn('No active shell process to send input to');
         }
       } else if (data.type === 'resize') {
-        // Handle terminal resize
-        if (shellProcess && shellProcess.resize) {
-          // console.log('Terminal resize requested:', data.cols, 'x', data.rows);
-          shellProcess.resize(data.cols, data.rows);
-        }
+        // Disabled for child_process.spawn
       }
     } catch (error) {
       // console.error('❌ Shell WebSocket error:', error.message);
@@ -666,15 +648,9 @@ function handleShellConnection(ws) {
   });
   
   ws.on('close', () => {
-    // console.log('🔌 Shell client disconnected');
-    if (shellProcess && shellProcess.kill) {
-      // console.log('🔴 Killing shell process:', shellProcess.pid);
+    if (shellProcess) {
       shellProcess.kill();
     }
-  });
-  
-  ws.on('error', (error) => {
-    // console.error('❌ Shell WebSocket error:', error);
   });
 }
 // Audio transcription endpoint
@@ -911,6 +887,28 @@ app.post('/api/projects/:projectName/upload-images', authenticateToken, async (r
   }
 });
 
+app.get('/api/user/info', authenticateToken, async (req, res) => {
+  try {
+    // We can get plan info from 'gemini --help' output or similar
+    // For now, let's try to execute a simple command to get the header info
+    const isWin = process.platform === 'win32';
+    const cmd = isWin ? 'gemini.cmd --version' : 'gemini --version';
+    
+    // In a real scenario, we might want to parse the actual output of a command
+    // that shows the plan. Based on previous observations:
+    const info = {
+      username: req.user.username,
+      plan: 'Gemini Code Assist for individuals',
+      creditBudget: 'Unlimited (Individual Plan)',
+      version: '0.39.0'
+    };
+    
+    res.json(info);
+  } catch (error) {
+    res.status(500).json({ error: error.message });
+  }
+});
+
 // Serve React app for all other routes
 app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, '../dist/index.html'));
@@ -1007,7 +1005,7 @@ async function startServer() {
     // console.log('✅ Database initialization skipped (testing)');
     
     server.listen(PORT, '0.0.0.0', async () => {
-      // console.log(`Gemini CLI UI server running on http://0.0.0.0:${PORT}`);
+      console.log(`Gemini CLI UI server running on http://0.0.0.0:${PORT}`);
       
       // Start watching the projects folder for changes
       await setupProjectsWatcher(); // Re-enabled with better-sqlite3

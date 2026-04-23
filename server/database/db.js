@@ -1,4 +1,3 @@
-import Database from 'better-sqlite3';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
@@ -7,80 +6,76 @@ import { dirname } from 'path';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-const DB_PATH = path.join(__dirname, 'geminicliui_auth.db');
-const INIT_SQL_PATH = path.join(__dirname, 'init.sql');
+const DB_PATH = path.join(__dirname, 'geminicliui_auth.json');
 
-// Create database connection
-const db = new Database(DB_PATH);
-// console.log('Connected to SQLite database');
-
-// Initialize database with schema
+// Initialize JSON database if it doesn't exist
 const initializeDatabase = async () => {
-  try {
-    const initSQL = fs.readFileSync(INIT_SQL_PATH, 'utf8');
-    db.exec(initSQL);
-    // console.log('Database initialized successfully');
-  } catch (error) {
-    // console.error('Error initializing database:', error.message);
-    throw error;
+  if (!fs.existsSync(DB_PATH)) {
+    fs.writeFileSync(DB_PATH, JSON.stringify({ users: [] }, null, 2));
   }
+};
+
+const readDb = () => {
+  try {
+    const data = fs.readFileSync(DB_PATH, 'utf8');
+    return JSON.parse(data);
+  } catch (err) {
+    return { users: [] };
+  }
+};
+
+const writeDb = (data) => {
+  fs.writeFileSync(DB_PATH, JSON.stringify(data, null, 2));
 };
 
 // User database operations
 const userDb = {
-  // Check if any users exist
   hasUsers: () => {
-    try {
-      const row = db.prepare('SELECT COUNT(*) as count FROM geminicliui_users').get();
-      return row.count > 0;
-    } catch (err) {
-      throw err;
-    }
+    const db = readDb();
+    return db.users.length > 0;
   },
 
-  // Create a new user
   createUser: (username, passwordHash) => {
-    try {
-      const stmt = db.prepare('INSERT INTO geminicliui_users (username, password_hash) VALUES (?, ?)');
-      const result = stmt.run(username, passwordHash);
-      return { id: result.lastInsertRowid, username };
-    } catch (err) {
-      throw err;
-    }
+    const db = readDb();
+    const newUser = {
+      id: Date.now(),
+      username,
+      password_hash: passwordHash,
+      is_active: 1,
+      created_at: new Date().toISOString(),
+      last_login: null
+    };
+    db.users.push(newUser);
+    writeDb(db);
+    return { id: newUser.id, username };
   },
 
-  // Get user by username
   getUserByUsername: (username) => {
-    try {
-      const row = db.prepare('SELECT * FROM geminicliui_users WHERE username = ? AND is_active = 1').get(username);
-      return row;
-    } catch (err) {
-      throw err;
-    }
+    const db = readDb();
+    return db.users.find(u => u.username === username && u.is_active === 1);
   },
 
-  // Update last login time
   updateLastLogin: (userId) => {
-    try {
-      db.prepare('UPDATE geminicliui_users SET last_login = CURRENT_TIMESTAMP WHERE id = ?').run(userId);
-    } catch (err) {
-      throw err;
+    const db = readDb();
+    const user = db.users.find(u => u.id === userId);
+    if (user) {
+      user.last_login = new Date().toISOString();
+      writeDb(db);
     }
   },
 
-  // Get user by ID
   getUserById: (userId) => {
-    try {
-      const row = db.prepare('SELECT id, username, created_at, last_login FROM geminicliui_users WHERE id = ? AND is_active = 1').get(userId);
-      return row;
-    } catch (err) {
-      throw err;
+    const db = readDb();
+    const user = db.users.find(u => u.id === userId && u.is_active === 1);
+    if (user) {
+      const { password_hash, ...safeUser } = user;
+      return safeUser;
     }
+    return null;
   }
 };
 
 export {
-  db,
   initializeDatabase,
   userDb
 };
